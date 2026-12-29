@@ -383,7 +383,8 @@ local function buildGui(position: UDim2)
 	header.Parent = frame
 
 	local title = Instance.new("TextLabel")
-	title.Size = UDim2.new(1, -108, 1, 0)
+	title.AutomaticSize = Enum.AutomaticSize.X
+	title.Size = UDim2.new(0, 0, 1, 0)
 	title.Position = UDim2.new(0, 12, 0, 0)
 	title.BackgroundTransparency = 1
 	title.Text = "Audio Logger"
@@ -392,6 +393,30 @@ local function buildGui(position: UDim2)
 	title.Font = Enum.Font.GothamBold
 	title.TextXAlignment = Enum.TextXAlignment.Left
 	title.Parent = header
+
+	local byTag = Instance.new("TextLabel")
+	byTag.AutomaticSize = Enum.AutomaticSize.X
+	byTag.Size = UDim2.new(0, 0, 1, 0)
+	byTag.Position = UDim2.new(0, 104, 0, 2)
+	byTag.BackgroundTransparency = 1
+	byTag.Text = "By"
+	byTag.TextColor3 = Color3.fromRGB(150, 160, 180)
+	byTag.TextSize = 10
+	byTag.Font = Enum.Font.GothamMedium
+	byTag.TextXAlignment = Enum.TextXAlignment.Left
+	byTag.Parent = header
+
+	local authorTag = Instance.new("TextLabel")
+	authorTag.AutomaticSize = Enum.AutomaticSize.X
+	authorTag.Size = UDim2.new(0, 0, 1, 0)
+	authorTag.Position = UDim2.new(0, 120, 0, 2)
+	authorTag.BackgroundTransparency = 1
+	authorTag.Text = "@totaalnajar"
+	authorTag.TextColor3 = Color3.fromRGB(170, 180, 200)
+	authorTag.TextSize = 10
+	authorTag.Font = Enum.Font.GothamMedium
+	authorTag.TextXAlignment = Enum.TextXAlignment.Left
+	authorTag.Parent = header
 
 	local function makeHeaderBtn(text, offsetX, color)
 		local btn = Instance.new("TextButton")
