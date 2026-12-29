@@ -1,0 +1,637 @@
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local SoundService = game:GetService("SoundService")
+
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local SFX_THRESHOLD = 25
+local MAX_LOGS = 60
+local MINIMIZED_ICON_ID = "rbxthumb://type=Asset&id=302250238&w=150&h=150"
+
+local currentFilter = "All"
+local loggedSounds = {}
+local entries = {}
+
+local FULL_SIZE = UDim2.new(0, 340, 0, 424)
+local CENTER_POS = UDim2.new(0.5, -170, 0.5, -212)
+local RESTORE_CENTER_POS = UDim2.new(0.5, -17, 0.5, -17)
+
+local previewSound = Instance.new("Sound")
+previewSound.Name = "AudioLoggerPreview"
+previewSound.Volume = 0.6
+previewSound.Parent = SoundService
+
+local activePreviewId = nil
+local activePlayBtn = nil
+
+local function stopPreview()
+	previewSound:Stop()
+	activePreviewId = nil
+	if activePlayBtn and activePlayBtn.Parent then
+		activePlayBtn.Text = "Play"
+		activePlayBtn.BackgroundColor3 = Color3.fromRGB(55, 145, 95)
+	end
+	activePlayBtn = nil
+end
+
+previewSound.Ended:Connect(stopPreview)
+previewSound.Stopped:Connect(function()
+	if activePreviewId ~= nil then
+		stopPreview()
+	end
+end)
+
+local function extractAssetId(soundId: string): string
+	local digits = string.match(soundId, "%d+")
+	return digits or soundId
+end
+
+local function getSoundOrigin(sound: Sound): string
+	local parent = sound.Parent
+	if not parent then
+		return "Detached"
+	end
+
+	local ok, fullName = pcall(function()
+		return parent:GetFullName()
+	end)
+	if not ok or not fullName then
+		return parent.Name
+	end
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local char = plr.Character
+		if char and (parent == char or parent:IsDescendantOf(char)) then
+			return "Player: " .. plr.Name .. " (" .. parent.Name .. ")"
+		end
+	end
+
+	if parent == workspace or parent:IsDescendantOf(workspace) then
+		return "Workspace: " .. fullName
+	end
+
+	if parent == SoundService or parent:IsDescendantOf(SoundService) then
+		return "SoundService: " .. fullName
+	end
+
+	return fullName
+end
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "AudioLoggerGUI"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = playerGui
+
+local restoreBtn = Instance.new("ImageButton")
+restoreBtn.Name = "AudioLoggerRestore"
+restoreBtn.Size = UDim2.new(0, 34, 0, 34)
+restoreBtn.Position = RESTORE_CENTER_POS
+restoreBtn.BackgroundColor3 = Color3.fromRGB(15, 15, 20)
+restoreBtn.BackgroundTransparency = 0.55
+restoreBtn.Image = MINIMIZED_ICON_ID
+restoreBtn.ImageTransparency = 0.15
+restoreBtn.ScaleType = Enum.ScaleType.Fit
+restoreBtn.BorderSizePixel = 0
+restoreBtn.Visible = false
+restoreBtn.Parent = screenGui
+
+local restoreCorner = Instance.new("UICorner")
+restoreCorner.CornerRadius = UDim.new(0, 8)
+restoreCorner.Parent = restoreBtn
+
+local restoreStroke = Instance.new("UIStroke")
+restoreStroke.Color = Color3.fromRGB(255, 255, 255)
+restoreStroke.Transparency = 0.75
+restoreStroke.Thickness = 1
+restoreStroke.Parent = restoreBtn
+
+local mainFrame = nil
+local scrollFrame = nil
+local filterButtons = {}
+local scanBtn = nil
+local clearBtn = nil
+
+local function makeDraggable(handle: GuiObject, target: GuiObject)
+	local dragging, dragInput, dragStart, startPos
+
+	handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = target.Position
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end)
+
+	handle.InputChanged:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			dragInput = input
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if input == dragInput and dragging then
+			local delta = input.Position - dragStart
+			target.Position = UDim2.new(
+				startPos.X.Scale, startPos.X.Offset + delta.X,
+				startPos.Y.Scale, startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+end
+
+makeDraggable(restoreBtn, restoreBtn)
+
+local function updateFilterUI()
+	for name, btn in pairs(filterButtons) do
+		if name == currentFilter then
+			btn.BackgroundColor3 = Color3.fromRGB(70, 130, 255)
+			btn.BackgroundTransparency = 0.2
+			btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		else
+			btn.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+			btn.BackgroundTransparency = 0.4
+			btn.TextColor3 = Color3.fromRGB(200, 200, 200)
+		end
+	end
+
+	for _, entry in ipairs(entries) do
+		entry.Frame.Visible = (currentFilter == "All" or entry.Category == currentFilter)
+	end
+end
+
+local function createEntryFrame(entry)
+	if not scrollFrame then
+		return
+	end
+
+	local itemFrame = Instance.new("Frame")
+	itemFrame.Size = UDim2.new(1, -6, 0, 52)
+	itemFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 35)
+	itemFrame.BackgroundTransparency = 0.45
+	itemFrame.Visible = (currentFilter == "All" or entry.Category == currentFilter)
+	itemFrame.LayoutOrder = entry.Order
+	itemFrame.Parent = scrollFrame
+
+	local itemCorner = Instance.new("UICorner")
+	itemCorner.CornerRadius = UDim.new(0, 6)
+	itemCorner.Parent = itemFrame
+
+	local badgeColor = (entry.Category == "SFX") and Color3.fromRGB(80, 200, 120) or Color3.fromRGB(160, 100, 255)
+
+	local badge = Instance.new("TextLabel")
+	badge.Size = UDim2.new(0, 44, 0, 18)
+	badge.Position = UDim2.new(0, 6, 0, 6)
+	badge.BackgroundColor3 = badgeColor
+	badge.BackgroundTransparency = 0.25
+	badge.Text = entry.Category
+	badge.TextColor3 = Color3.fromRGB(255, 255, 255)
+	badge.TextSize = 10
+	badge.Font = Enum.Font.GothamBold
+	badge.Parent = itemFrame
+
+	local badgeCorner = Instance.new("UICorner")
+	badgeCorner.CornerRadius = UDim.new(0, 4)
+	badgeCorner.Parent = badge
+
+	local infoLabel = Instance.new("TextLabel")
+	infoLabel.Size = UDim2.new(1, -168, 0, 18)
+	infoLabel.Position = UDim2.new(0, 56, 0, 6)
+	infoLabel.BackgroundTransparency = 1
+	infoLabel.Text = string.format("%s (%.1fs)", entry.Name, entry.Length)
+	infoLabel.TextColor3 = Color3.fromRGB(240, 240, 240)
+	infoLabel.TextSize = 11
+	infoLabel.Font = Enum.Font.GothamSemibold
+	infoLabel.TextXAlignment = Enum.TextXAlignment.Left
+	infoLabel.TextTruncate = Enum.TextTruncate.AtEnd
+	infoLabel.Parent = itemFrame
+
+	local playBtn = Instance.new("TextButton")
+	playBtn.Size = UDim2.new(0, 46, 0, 20)
+	playBtn.Position = UDim2.new(1, -108, 0, 5)
+	playBtn.BackgroundColor3 = (activePreviewId == entry.SoundId) and Color3.fromRGB(210, 90, 65) or Color3.fromRGB(55, 145, 95)
+	playBtn.BackgroundTransparency = 0.25
+	playBtn.Text = (activePreviewId == entry.SoundId) and "Stop" or "Play"
+	playBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	playBtn.TextSize = 10
+	playBtn.Font = Enum.Font.GothamBold
+	playBtn.Parent = itemFrame
+
+	local playCorner = Instance.new("UICorner")
+	playCorner.CornerRadius = UDim.new(0, 5)
+	playCorner.Parent = playBtn
+
+	local copyBtn = Instance.new("TextButton")
+	copyBtn.Size = UDim2.new(0, 54, 0, 20)
+	copyBtn.Position = UDim2.new(1, -58, 0, 5)
+	copyBtn.BackgroundColor3 = Color3.fromRGB(70, 120, 220)
+	copyBtn.BackgroundTransparency = 0.25
+	copyBtn.Text = "Copy ID"
+	copyBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	copyBtn.TextSize = 10
+	copyBtn.Font = Enum.Font.GothamBold
+	copyBtn.Parent = itemFrame
+
+	local copyCorner = Instance.new("UICorner")
+	copyCorner.CornerRadius = UDim.new(0, 5)
+	copyCorner.Parent = copyBtn
+
+	local originLabel = Instance.new("TextLabel")
+	originLabel.Size = UDim2.new(1, -12, 0, 16)
+	originLabel.Position = UDim2.new(0, 6, 0, 30)
+	originLabel.BackgroundTransparency = 1
+	originLabel.Text = entry.Origin
+	originLabel.TextColor3 = Color3.fromRGB(170, 180, 200)
+	originLabel.TextSize = 10
+	originLabel.Font = Enum.Font.Code
+	originLabel.TextXAlignment = Enum.TextXAlignment.Left
+	originLabel.TextTruncate = Enum.TextTruncate.AtEnd
+	originLabel.Parent = itemFrame
+
+	playBtn.MouseButton1Click:Connect(function()
+		if activePreviewId == entry.SoundId then
+			stopPreview()
+			return
+		end
+
+		stopPreview()
+		activePreviewId = entry.SoundId
+		activePlayBtn = playBtn
+		playBtn.Text = "Stop"
+		playBtn.BackgroundColor3 = Color3.fromRGB(210, 90, 65)
+
+		previewSound.SoundId = entry.SoundId
+		previewSound.TimePosition = 0
+		previewSound:Play()
+	end)
+
+	copyBtn.MouseButton1Click:Connect(function()
+		if setclipboard then
+			pcall(setclipboard, entry.AssetId)
+		end
+
+		copyBtn.Text = "Copied"
+		task.delay(1, function()
+			if copyBtn and copyBtn.Parent then
+				copyBtn.Text = "Copy ID"
+			end
+		end)
+	end)
+
+	entry.Frame = itemFrame
+	entry.PlayBtn = playBtn
+	if activePreviewId == entry.SoundId then
+		activePlayBtn = playBtn
+	end
+end
+
+local function scanAllSounds()
+	for _, descendant in ipairs(game:GetDescendants()) do
+		if descendant:IsA("Sound") then
+			task.spawn(function()
+				local soundId = descendant.SoundId
+				if soundId == "" or loggedSounds[soundId] then
+					return
+				end
+
+				if descendant.TimeLength <= 0 then
+					if not descendant.IsLoaded then
+						descendant.Loaded:Wait()
+					end
+					if descendant.TimeLength <= 0 then
+						return
+					end
+				end
+
+				if loggedSounds[soundId] then
+					return
+				end
+				loggedSounds[soundId] = true
+
+				local assetId = extractAssetId(soundId)
+				local originText = getSoundOrigin(descendant)
+				local length = descendant.TimeLength
+				local category = (length <= SFX_THRESHOLD) and "SFX" or "Music"
+
+				if #entries >= MAX_LOGS then
+					local oldest = table.remove(entries, 1)
+					if oldest.PlayBtn == activePlayBtn then
+						stopPreview()
+					end
+					if oldest.Frame then
+						oldest.Frame:Destroy()
+					end
+				end
+
+				local entry = {
+					Name = descendant.Name,
+					Length = length,
+					Category = category,
+					SoundId = soundId,
+					AssetId = assetId,
+					Origin = originText,
+					Order = -#entries,
+					Frame = nil,
+					PlayBtn = nil,
+				}
+
+				table.insert(entries, entry)
+				createEntryFrame(entry)
+			end)
+		end
+	end
+end
+
+local function buildGui(position: UDim2)
+	if mainFrame then
+		mainFrame:Destroy()
+		mainFrame = nil
+		scrollFrame = nil
+		activePlayBtn = nil
+	end
+
+	table.clear(filterButtons)
+
+	local frame = Instance.new("Frame")
+	frame.Size = FULL_SIZE
+	frame.Position = position
+	frame.BackgroundColor3 = Color3.fromRGB(15, 15, 20)
+	frame.BackgroundTransparency = 0.35
+	frame.BorderSizePixel = 0
+	frame.ClipsDescendants = true
+	frame.Parent = screenGui
+
+	local mainCorner = Instance.new("UICorner")
+	mainCorner.CornerRadius = UDim.new(0, 10)
+	mainCorner.Parent = frame
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = Color3.fromRGB(255, 255, 255)
+	stroke.Transparency = 0.8
+	stroke.Thickness = 1
+	stroke.Parent = frame
+
+	local header = Instance.new("Frame")
+	header.Size = UDim2.new(1, 0, 0, 36)
+	header.BackgroundTransparency = 1
+	header.Parent = frame
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, -108, 1, 0)
+	title.Position = UDim2.new(0, 12, 0, 0)
+	title.BackgroundTransparency = 1
+	title.Text = "Audio Logger"
+	title.TextColor3 = Color3.fromRGB(255, 255, 255)
+	title.TextSize = 14
+	title.Font = Enum.Font.GothamBold
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.Parent = header
+
+	local function makeHeaderBtn(text, offsetX, color)
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.new(0, 26, 0, 24)
+		btn.Position = UDim2.new(1, offsetX, 0.5, -12)
+		btn.BackgroundColor3 = color
+		btn.BackgroundTransparency = 0.35
+		btn.Text = text
+		btn.TextColor3 = Color3.fromRGB(255, 255, 255)
+		btn.TextSize = 13
+		btn.Font = Enum.Font.GothamBold
+		btn.Parent = header
+
+		local c = Instance.new("UICorner")
+		c.CornerRadius = UDim.new(0, 6)
+		c.Parent = btn
+		return btn
+	end
+
+	local minimizeBtn = makeHeaderBtn("-", -62, Color3.fromRGB(65, 115, 190))
+	local deleteBtn = makeHeaderBtn("X", -32, Color3.fromRGB(205, 60, 65))
+
+	local bodyFrame = Instance.new("Frame")
+	bodyFrame.Size = UDim2.new(1, 0, 1, -36)
+	bodyFrame.Position = UDim2.new(0, 0, 0, 36)
+	bodyFrame.BackgroundTransparency = 1
+	bodyFrame.Parent = frame
+
+	local actionBar = Instance.new("Frame")
+	actionBar.Size = UDim2.new(1, -16, 0, 24)
+	actionBar.Position = UDim2.new(0, 8, 0, 2)
+	actionBar.BackgroundTransparency = 1
+	actionBar.Parent = bodyFrame
+
+	local actionLayout = Instance.new("UIListLayout")
+	actionLayout.FillDirection = Enum.FillDirection.Horizontal
+	actionLayout.Padding = UDim.new(0, 6)
+	actionLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	actionLayout.Parent = actionBar
+
+	scanBtn = Instance.new("TextButton")
+	scanBtn.Size = UDim2.new(0.5, -3, 1, 0)
+	scanBtn.BackgroundColor3 = Color3.fromRGB(55, 145, 95)
+	scanBtn.BackgroundTransparency = 0.25
+	scanBtn.Text = "Scan"
+	scanBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	scanBtn.TextSize = 11
+	scanBtn.Font = Enum.Font.GothamBold
+	scanBtn.Parent = actionBar
+
+	local scanCorner = Instance.new("UICorner")
+	scanCorner.CornerRadius = UDim.new(0, 6)
+	scanCorner.Parent = scanBtn
+
+	clearBtn = Instance.new("TextButton")
+	clearBtn.Size = UDim2.new(0.5, -3, 1, 0)
+	clearBtn.BackgroundColor3 = Color3.fromRGB(165, 70, 85)
+	clearBtn.BackgroundTransparency = 0.25
+	clearBtn.Text = "Clear"
+	clearBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+	clearBtn.TextSize = 11
+	clearBtn.Font = Enum.Font.GothamBold
+	clearBtn.Parent = actionBar
+
+	local clearCorner = Instance.new("UICorner")
+	clearCorner.CornerRadius = UDim.new(0, 6)
+	clearCorner.Parent = clearBtn
+
+	local filterBar = Instance.new("Frame")
+	filterBar.Size = UDim2.new(1, -16, 0, 26)
+	filterBar.Position = UDim2.new(0, 8, 0, 32)
+	filterBar.BackgroundTransparency = 1
+	filterBar.Parent = bodyFrame
+
+	local filterLayout = Instance.new("UIListLayout")
+	filterLayout.FillDirection = Enum.FillDirection.Horizontal
+	filterLayout.Padding = UDim.new(0, 6)
+	filterLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	filterLayout.Parent = filterBar
+
+	local function createFilterButton(name)
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.new(0.32, -2, 1, 0)
+		btn.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+		btn.BackgroundTransparency = 0.4
+		btn.Text = name
+		btn.TextColor3 = Color3.fromRGB(220, 220, 220)
+		btn.TextSize = 12
+		btn.Font = Enum.Font.GothamMedium
+		btn.Parent = filterBar
+
+		local corner = Instance.new("UICorner")
+		corner.CornerRadius = UDim.new(0, 6)
+		corner.Parent = btn
+
+		filterButtons[name] = btn
+		return btn
+	end
+
+	local btnAll = createFilterButton("All")
+	local btnSfx = createFilterButton("SFX")
+	local btnMusic = createFilterButton("Music")
+
+	local listScroll = Instance.new("ScrollingFrame")
+	listScroll.Size = UDim2.new(1, -16, 1, -70)
+	listScroll.Position = UDim2.new(0, 8, 0, 64)
+	listScroll.BackgroundTransparency = 1
+	listScroll.ScrollBarThickness = 4
+	listScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+	listScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	listScroll.Parent = bodyFrame
+
+	local listLayout = Instance.new("UIListLayout")
+	listLayout.Padding = UDim.new(0, 5)
+	listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+	listLayout.Parent = listScroll
+
+	mainFrame = frame
+	scrollFrame = listScroll
+
+	makeDraggable(header, mainFrame)
+
+	minimizeBtn.MouseButton1Click:Connect(function()
+		mainFrame:Destroy()
+		mainFrame = nil
+		scrollFrame = nil
+		activePlayBtn = nil
+		restoreBtn.Position = RESTORE_CENTER_POS
+		restoreBtn.Visible = true
+	end)
+
+	deleteBtn.MouseButton1Click:Connect(function()
+		stopPreview()
+		previewSound:Destroy()
+		screenGui:Destroy()
+	end)
+
+	btnAll.MouseButton1Click:Connect(function()
+		currentFilter = "All"
+		updateFilterUI()
+	end)
+
+	btnSfx.MouseButton1Click:Connect(function()
+		currentFilter = "SFX"
+		updateFilterUI()
+	end)
+
+	btnMusic.MouseButton1Click:Connect(function()
+		currentFilter = "Music"
+		updateFilterUI()
+	end)
+
+	clearBtn.MouseButton1Click:Connect(function()
+		stopPreview()
+		for _, entry in ipairs(entries) do
+			if entry.Frame then
+				entry.Frame:Destroy()
+				entry.Frame = nil
+			end
+		end
+		table.clear(entries)
+		table.clear(loggedSounds)
+	end)
+
+	scanBtn.MouseButton1Click:Connect(function()
+		scanAllSounds()
+		scanBtn.Text = "Scanning..."
+		task.delay(0.8, function()
+			if scanBtn and scanBtn.Parent then
+				scanBtn.Text = "Scan"
+			end
+		end)
+	end)
+
+	for _, entry in ipairs(entries) do
+		createEntryFrame(entry)
+	end
+
+	updateFilterUI()
+end
+
+restoreBtn.MouseButton1Click:Connect(function()
+	restoreBtn.Visible = false
+	buildGui(CENTER_POS)
+end)
+
+buildGui(UDim2.new(0.02, 0, 0.25, 0))
+scanAllSounds()
+
+game.DescendantAdded:Connect(function(descendant)
+	if descendant:IsA("Sound") then
+		task.spawn(function()
+			local soundId = descendant.SoundId
+			if soundId == "" or loggedSounds[soundId] then
+				return
+			end
+
+			if descendant.TimeLength <= 0 then
+				if not descendant.IsLoaded then
+					descendant.Loaded:Wait()
+				end
+				if descendant.TimeLength <= 0 then
+					return
+				end
+			end
+
+			if loggedSounds[soundId] then
+				return
+			end
+			loggedSounds[soundId] = true
+
+			local assetId = extractAssetId(soundId)
+			local originText = getSoundOrigin(descendant)
+			local length = descendant.TimeLength
+			local category = (length <= SFX_THRESHOLD) and "SFX" or "Music"
+
+			if #entries >= MAX_LOGS then
+				local oldest = table.remove(entries, 1)
+				if oldest.PlayBtn == activePlayBtn then
+					stopPreview()
+				end
+				if oldest.Frame then
+					oldest.Frame:Destroy()
+				end
+			end
+
+			local entry = {
+				Name = descendant.Name,
+				Length = length,
+				Category = category,
+				SoundId = soundId,
+				AssetId = assetId,
+				Origin = originText,
+				Order = -#entries,
+				Frame = nil,
+				PlayBtn = nil,
+			}
+
+			table.insert(entries, entry)
+			createEntryFrame(entry)
+		end)
+	end
+end)
